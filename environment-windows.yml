@@ -1,0 +1,57 @@
+name: GazeTrack-Windows
+channels:
+  - conda-forge
+  - anaconda
+  - defaults
+dependencies:
+  # Core Python
+  - python=3.11
+  
+  # Core dependencies
+  - numpy=1.26.4
+  - opencv=4.10.0
+  - setuptools=78.1.1
+  
+  # Web framework
+  - fastapi=0.115.0
+  - uvicorn=0.32.0
+  - pydantic=2.9.0
+  
+  # ML/AI frameworks - Windows optimized
+  - tensorflow=2.15.0
+  - pytorch=2.4.0
+  - torchvision=0.19.0
+  - torchaudio=2.4.0
+  - onnxruntime=1.19.0
+  - transformers=4.45.0
+  
+  # Testing framework
+  - pytest=8.3.2
+  - pytest-asyncio=0.24.0
+  - pytest-cov=6.0.0
+  - httpx=0.27.2
+  - websockets=13.1
+  
+  # Development tools
+  - black=24.10.0
+  - flake8=7.1.1
+  - mypy=1.13.0
+  
+  # Build tools for native dependencies
+  - cmake
+  - ninja
+  - visual-cpp-build-tools
+  
+  # Windows-specific packages
+  - pip
+  - pip:
+    # Gaze tracking - requires Visual Studio Build Tools
+    - dlib==19.24.4
+    - gaze-tracking
+    
+    # Additional Windows-specific packages
+    - psutil  # For system monitoring in tests
+    
+    # Media processing
+    - aiortc==1.9.0
+    - av==13.0.0

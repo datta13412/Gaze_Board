@@ -1,0 +1,55 @@
+# Core dependencies
+numpy==1.26.4
+opencv-python==4.10.0.82
+setuptools==78.1.1
+
+# Gaze tracking - Windows compatible
+# Note: dlib and gaze-tracking require Visual Studio Build Tools on Windows
+# Install Visual Studio Build Tools 2019 or later before installing these
+dlib==19.24.4; sys_platform != "win32"
+gaze-tracking; sys_platform != "win32"
+# Windows fallback - use pre-built wheels or conda
+dlib==19.24.4; sys_platform == "win32" and python_version >= "3.8"
+gaze-tracking; sys_platform == "win32" and python_version >= "3.8"
+
+# Web framework
+fastapi==0.115.0
+uvicorn[standard]==0.32.0
+websockets==13.1
+pydantic==2.9.0
+
+# ML/AI frameworks - Windows optimized
+# Use standard TensorFlow for Windows (includes CUDA support if available)
+tensorflow==2.15.0
+
+# PyTorch with Windows support
+torch==2.4.0
+torchvision==0.19.0
+torchaudio==2.4.0
+
+# ONNX Runtime for Windows
+onnxruntime==1.19.0
+
+# Transformers and other ML libraries
+transformers==4.45.0
+
+# Media processing
+aiortc==1.9.0
+av==13.0.0
+
+# Testing framework
+pytest==8.3.2
+pytest-asyncio==0.24.0
+pytest-cov==6.0.0
+httpx==0.27.2
+websockets==13.1
+
+# Development tools
+black==24.10.0
+flake8==7.1.1
+mypy==1.13.0
+
+# Windows-specific optimizations
+# Use conda-forge when possible for better Windows compatibility
+# Install Visual Studio Build Tools for native dependencies
+# For CUDA support, install CUDA Toolkit separately

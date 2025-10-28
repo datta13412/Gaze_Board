@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""
+Fixed multi-point calibrated gaze tracking with proper mapping.
+"""
+import cv2
+import numpy as np
+import mediapipe as mp
+
+class FixedCalibrationGazeTracker:
+    def __init__(self):
+        self.mp_face_mesh = mp.solutions.face_mesh
+        self.face_mesh = self.mp_face_mesh.FaceMesh(
+            static_image_mode=False,
+            max_num_faces=1,
+            refine_landmarks=True,
+            min_detection_confidence=0.7,
+            min_tracking_confidence=0.7
+        )
+        
+        # Eye landmark indices
+        self.LEFT_EYE_INDICES = [
+            33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246
+        ]
+        self.RIGHT_EYE_INDICES = [
+            362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398
+        ]
+        
+        # Iris landmarks
+        self.LEFT_IRIS_INDICES = [468, 469, 470, 471, 472]
+        self.RIGHT_IRIS_INDICES = [473, 474, 475, 476, 477]
+        
+        # Multi-point calibration data
+        self.calibration_points = []
+        self.calibrated = False
+        
+        # Calibration positions (screen coordinates 0-1)
+        self.calibration_positions = [
+            (0.5, 0.5),   # Center
+            (0.2, 0.2),   # Top-left (closer to center)
+            (0.8, 0.2),   # Top-right (closer to center)
+            (0.2, 0.8),   # Bottom-left (closer to center)
+            (0.8, 0.8),   # Bottom-right (closer to center)
+        ]
+        
+        self.calibration_names = [
+            "Center",
+            "Top-Left",
+            "Top-Right", 
+            "Bottom-Left",
+            "Bottom-Right"
+        ]
+        
+        # Gaze mapping
+        self.gaze_mapping = None
+        
+        # Smoothing
+        self.gaze_history = []
+        self.history_size = 5  # Increased for stability
+        
+    def calibrate(self, cap):
+        """Perform multi-point calibration with debugging."""
+        print("🎯 Fixed Multi-Point Gaze Calibration")
+        print("=" * 50)
+        print("This will calibrate 5 screen positions")
+        print("We'll use closer positions for better mapping")
+        print()
+        
+        self.calibration_points = []
+        
+        for i, (screen_x, screen_y) in enumerate(self.calibration_positions):
+            print(f"📍 Calibration Point {i+1}/5: {self.calibration_names[i]}")
+            print(f"   Look at the {self.calibration_names[i].lower()} of your screen")
+            print("   Press SPACE when ready, ESC to cancel")
+            print()
+            
+            if not self._calibrate_single_point(cap, screen_x, screen_y, self.calibration_names[i]):
+                print("❌ Calibration cancelled")
+                return False
+            
+            # Store calibration data
+            if self.calibration_points:
+                last_point = self.calibration_points[-1]
+                print(f"✅ {self.calibration_names[i]} calibrated")
+                print(f"   Screen: ({screen_x:.1f}, {screen_y:.1f})")
+                print(f"   Left Iris: ({last_point['left_iris'][0]:.3f}, {last_point['left_iris'][1]:.3f})")
+                print(f"   Right Iris: ({last_point['right_iris'][0]:.3f}, {last_point['right_iris'][1]:.3f})")
+                print()
+        
+        # Calculate gaze mapping
+        self._calculate_gaze_mapping()
+        self.calibrated = True
+        
+        print("🎉 Multi-point calibration completed!")
+        print("✅ Ready for gaze tracking!")
+        return True
+    
+    def _calibrate_single_point(self, cap, target_screen_x, target_screen_y, point_name):
+        """Calibrate a single screen position."""
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                continue
+            
+            # Draw target position on screen
+            h, w = frame.shape[:2]
+            target_pixel_x = int(target_screen_x * w)
+            target_pixel_y = int(target_screen_y * h)
+            
+            # Draw target crosshair
+            cv2.line(frame, (target_pixel_x - 30, target_pixel_y), 
+                    (target_pixel_x + 30, target_pixel_y), (0, 255, 0), 3)
+            cv2.line(frame, (target_pixel_x, target_pixel_y - 30), 
+                    (target_pixel_x, target_pixel_y + 30), (0, 255, 0), 3)
+            cv2.circle(frame, (target_pixel_x, target_pixel_y), 20, (0, 255, 0), 3)
+            
+            # Process frame
+            results = self.face_mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            
+            if results.multi_face_landmarks:
+                face_landmarks = results.multi_face_landmarks[0]
+                
+                # Get iris positions
+                left_iris = self._get_iris_center(face_landmarks, self.LEFT_IRIS_INDICES)
+                right_iris = self._get_iris_center(face_landmarks, self.RIGHT_IRIS_INDICES)
+                
+                if left_iris is not None and right_iris is not None:
+                    # Draw iris positions
+                    cv2.circle(frame, self._norm_to_pixel(left_iris), 8, (255, 0, 0), -1)
+                    cv2.circle(frame, self._norm_to_pixel(right_iris), 8, (0, 255, 255), -1)
+                    
+                    # Show iris coordinates
+                    cv2.putText(frame, f"L: {left_iris[0]:.3f}, {left_iris[1]:.3f}", 
+                               (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 0), 2)
+                    cv2.putText(frame, f"R: {right_iris[0]:.3f}, {right_iris[1]:.3f}", 
+                               (50, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            
+            cv2.putText(frame, f"Look at {point_name}", (50, 120), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+            cv2.putText(frame, "Press SPACE when ready", (50, 160), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+            
+            cv2.imshow('Fixed Multi-Point Calibration', frame)
+            
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord(' '):  # Space key
+                if results.multi_face_landmarks:
+                    face_landmarks = results.multi_face_landmarks[0]
+                    left_iris = self._get_iris_center(face_landmarks, self.LEFT_IRIS_INDICES)
+                    right_iris = self._get_iris_center(face_landmarks, self.RIGHT_IRIS_INDICES)
+                    
+                    if left_iris is not None and right_iris is not None:
+                        # Store calibration point
+                        self.calibration_points.append({
+                            'screen_x': target_screen_x,
+                            'screen_y': target_screen_y,
+                            'left_iris': left_iris,
+                            'right_iris': right_iris
+                        })
+                        return True
+            elif key == 27:  # ESC key
+                return False
+        
+        return False
+    
+    def _calculate_gaze_mapping(self):
+        """Calculate gaze mapping with improved algorithm."""
+        if len(self.calibration_points) < 3:
+            print("❌ Need at least 3 calibration points")
+            return
+        
+        print("🧮 Calculating gaze mapping...")
+        
+        # Prepare data for mapping
+        left_iris_x = np.array([p['left_iris'][0] for p in self.calibration_points])
+        left_iris_y = np.array([p['left_iris'][1] for p in self.calibration_points])
+        right_iris_x = np.array([p['right_iris'][0] for p in self.calibration_points])
+        right_iris_y = np.array([p['right_iris'][1] for p in self.calibration_points])
+        
+        screen_x = np.array([p['screen_x'] for p in self.calibration_points])
+        screen_y = np.array([p['screen_y'] for p in self.calibration_points])
+        
+        print("📊 Calibration Data:")
+        for i, point in enumerate(self.calibration_points):
+            print(f"  Point {i+1}: Screen({point['screen_x']:.1f}, {point['screen_y']:.1f}) -> "
+                  f"L({point['left_iris'][0]:.3f}, {point['left_iris'][1]:.3f}) "
+                  f"R({point['right_iris'][0]:.3f}, {point['right_iris'][1]:.3f})")
+        
+        # Use simpler mapping - just map iris movement to screen movement
+        # Calculate center iris positions
+        center_left_x = left_iris_x[0]  # Center point
+        center_left_y = left_iris_y[0]
+        center_right_x = right_iris_x[0]
+        center_right_y = right_iris_y[0]
+        
+        # Calculate ranges for iris movement
+        left_x_range = np.max(left_iris_x) - np.min(left_iris_x)
+        left_y_range = np.max(left_iris_y) - np.min(left_iris_y)
+        right_x_range = np.max(right_iris_x) - np.min(right_iris_x)
+        right_y_range = np.max(right_iris_y) - np.min(right_iris_y)
+        
+        # Calculate screen ranges
+        screen_x_range = np.max(screen_x) - np.min(screen_x)
+        screen_y_range = np.max(screen_y) - np.min(screen_y)
+        
+        print(f"📏 Iris ranges - Left X: {left_x_range:.3f}, Y: {left_y_range:.3f}")
+        print(f"📏 Iris ranges - Right X: {right_x_range:.3f}, Y: {right_y_range:.3f}")
+        print(f"📏 Screen ranges - X: {screen_x_range:.1f}, Y: {screen_y_range:.1f}")
+        
+        # Store mapping parameters
+        self.gaze_mapping = {
+            'center_left_x': center_left_x,
+            'center_left_y': center_left_y,
+            'center_right_x': center_right_x,
+            'center_right_y': center_right_y,
+            'left_x_scale': screen_x_range / left_x_range if left_x_range > 0 else 1.0,
+            'left_y_scale': screen_y_range / left_y_range if left_y_range > 0 else 1.0,
+            'right_x_scale': screen_x_range / right_x_range if right_x_range > 0 else 1.0,
+            'right_y_scale': screen_y_range / right_y_range if right_y_range > 0 else 1.0,
+            'screen_min_x': np.min(screen_x),
+            'screen_min_y': np.min(screen_y)
+        }
+        
+        print("✅ Gaze mapping calculated using simple scaling")
+    
+    def get_gaze_position(self, frame):
+        """Get calibrated gaze position."""
+        if not self.calibrated or self.gaze_mapping is None:
+            return 0.5, 0.5, False, None, None
+        
+        results = self.face_mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        
+        if not results.multi_face_landmarks:
+            gaze_x, gaze_y = self._get_smoothed_gaze()
+            return gaze_x, gaze_y, False, None, None
+        
+        face_landmarks = results.multi_face_landmarks[0]
+        
+        # Get current iris positions
+        left_iris = self._get_iris_center(face_landmarks, self.LEFT_IRIS_INDICES)
+        right_iris = self._get_iris_center(face_landmarks, self.RIGHT_IRIS_INDICES)
+        
+        if left_iris is None or right_iris is None:
+            gaze_x, gaze_y = self._get_smoothed_gaze()
+            return gaze_x, gaze_y, False, None, None
+        
+        # Apply simple scaling mapping
+        mapping = self.gaze_mapping
+        
+        # Calculate offsets from center
+        left_offset_x = left_iris[0] - mapping['center_left_x']
+        left_offset_y = left_iris[1] - mapping['center_left_y']
+        right_offset_x = right_iris[0] - mapping['center_right_x']
+        right_offset_y = right_iris[1] - mapping['center_right_y']
+        
+        # Average both eyes
+        avg_offset_x = (left_offset_x + right_offset_x) / 2.0
+        avg_offset_y = (left_offset_y + right_offset_y) / 2.0
+        
+        # Scale to screen coordinates
+        gaze_x = mapping['screen_min_x'] + avg_offset_x * mapping['left_x_scale']
+        gaze_y = mapping['screen_min_y'] + avg_offset_y * mapping['left_y_scale']
+        
+        # Clamp to screen bounds
+        gaze_x = max(0.0, min(1.0, gaze_x))
+        gaze_y = max(0.0, min(1.0, gaze_y))
+        
+        # Add to history for smoothing
+        self.gaze_history.append((gaze_x, gaze_y))
+        if len(self.gaze_history) > self.history_size:
+            self.gaze_history.pop(0)
+        
+        gaze_x, gaze_y = self._get_smoothed_gaze()
+        return gaze_x, gaze_y, True, left_iris, right_iris
+    
+    def _get_smoothed_gaze(self):
+        """Get smoothed gaze position from history."""
+        if not self.gaze_history:
+            return 0.5, 0.5
+        
+        avg_x = sum(pos[0] for pos in self.gaze_history) / len(self.gaze_history)
+        avg_y = sum(pos[1] for pos in self.gaze_history) / len(self.gaze_history)
+        
+        return avg_x, avg_y
+    
+    def _get_iris_center(self, landmarks, iris_indices):
+        """Get iris center position."""
+        iris_points = []
+        for idx in iris_indices:
+            if idx < len(landmarks.landmark):
+                x = landmarks.landmark[idx].x
+                y = landmarks.landmark[idx].y
+                iris_points.append([x, y])
+        
+        if len(iris_points) == 0:
+            return None
+            
+        iris_points = np.array(iris_points)
+        center = np.mean(iris_points, axis=0)
+        return center
+    
+    def _norm_to_pixel(self, norm_pos):
+        """Convert normalized coordinates to pixel coordinates."""
+        return (int(norm_pos[0] * 640), int(norm_pos[1] * 480))
+
+def test_fixed_calibration_gaze():
+    """Test the fixed multi-point calibrated gaze tracking."""
+    print("🎯 Fixed Multi-Point Calibrated Gaze Tracking Test")
+    print("=" * 60)
+    
+    # Initialize tracker
+    tracker = FixedCalibrationGazeTracker()
+    
+    # Initialize webcam
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        print("❌ Could not open webcam")
+        return
+    
+    print("✅ Webcam opened")
+    
+    # Perform multi-point calibration
+    if not tracker.calibrate(cap):
+        print("❌ Calibration failed")
+        return
+    
+    print("\n🎬 Starting fixed gaze tracking...")
+    print("Look at different parts of the screen")
+    print("Press 'q' to quit, 'r' to recalibrate")
+    
+    frame_count = 0
+    
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        
+        # Get gaze position
+        gaze_x, gaze_y, tracking, left_iris, right_iris = tracker.get_gaze_position(frame)
+        
+        # Convert to screen coordinates
+        screen_x = int(gaze_x * frame.shape[1])
+        screen_y = int(gaze_y * frame.shape[0])
+        
+        # Draw gaze point
+        cv2.circle(frame, (screen_x, screen_y), 15, (0, 255, 0), 3)
+        cv2.circle(frame, (screen_x, screen_y), 5, (0, 255, 0), -1)
+        
+        # Draw screen corners for reference
+        h, w = frame.shape[:2]
+        cv2.circle(frame, (50, 50), 15, (255, 0, 0), 3)  # Top-left
+        cv2.circle(frame, (w-50, 50), 15, (255, 0, 0), 3)  # Top-right
+        cv2.circle(frame, (50, h-50), 15, (255, 0, 0), 3)  # Bottom-left
+        cv2.circle(frame, (w-50, h-50), 15, (255, 0, 0), 3)  # Bottom-right
+        
+        # Show status
+        cv2.putText(frame, f"Gaze: ({gaze_x:.3f}, {gaze_y:.3f})", (50, 50), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        cv2.putText(frame, f"Screen: ({screen_x}, {screen_y})", (50, 80), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        
+        # Draw iris positions
+        if left_iris is not None:
+            cv2.circle(frame, tracker._norm_to_pixel(left_iris), 5, (255, 0, 0), -1)
+        if right_iris is not None:
+            cv2.circle(frame, tracker._norm_to_pixel(right_iris), 5, (0, 255, 255), -1)
+        
+        # Print status every 30 frames
+        frame_count += 1
+        if frame_count % 30 == 0:
+            print(f"👁️  Gaze: ({gaze_x:.3f}, {gaze_y:.3f}) -> Screen: ({screen_x}, {screen_y})")
+            if tracking:
+                print(f"   Tracking: ✅ Iris: L{left_iris}, R{right_iris}")
+            else:
+                print(f"   Tracking: ❌")
+        
+        cv2.imshow('Fixed Multi-Point Calibrated Gaze Tracking', frame)
+        
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord('q'):
+            break
+        elif key == ord('r'):
+            print("🔄 Recalibrating...")
+            tracker.calibrate(cap)
+    
+    cap.release()
+    cv2.destroyAllWindows()
+    print("✅ Test completed")
+
+if __name__ == "__main__":
+    test_fixed_calibration_gaze()

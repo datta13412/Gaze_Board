@@ -1,0 +1,19 @@
+Starting project at C:\Users\sdc12\Downloads\GazeTrack-20251018T223923Z-1-001\GazeTrack\mobile
+
+Expo Metro config:
+- Version: 54.0.6
+- Extensions: ts, tsx, mjs, js, jsx, json, cjs, scss, sass, css
+- React Native: C:\Users\sdc12\Downloads\GazeTrack-20251018T223923Z-1-001\GazeTrack\mobile\node_modules\react-native
+- Watch Folders: 
+- Node Module Paths: 
+- Sass: null
+- Reanimated: 4.1.3
+- Worklets: 0.5.1
+- Babel Runtime: null
+
+Starting Metro Bundler
+warning: Bundler cache is empty, rebuilding (this may take a minute)
+Tunnel connected.
+Tunnel ready.
+Waiting on http://localhost:8081
+Logs for your project will appear below.
