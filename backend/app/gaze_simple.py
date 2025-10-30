@@ -35,7 +35,7 @@ try:
         print("MediaPipe gaze tracking library loaded")
 except ImportError:
     if not HAVE_IMPROVED:
-        GAZE_TRACKING_AVAILABLE = False
+    GAZE_TRACKING_AVAILABLE = False
         GAZE_TRACKING_TYPE = "opencv"
         print("MediaPipe gaze tracking library not available, using OpenCV fallback")
 
@@ -163,16 +163,16 @@ class GazeProcessor:
                         gaze_x = float(max(0.0, min(1.0, float(gaze_x))))
                         gaze_y = float(max(0.0, min(1.0, float(gaze_y))))
                         h, w = frame.shape[:2]
-                        result = {
+                result = {
                             "x": gaze_x,
                             "y": gaze_y,
                             "blink": bool(is_blinking),
                             "left": bool(gaze_x < 0.4),
                             "right": bool(gaze_x > 0.6),
                             "center": bool(0.4 <= gaze_x <= 0.6),
-                            "confidence": self._calculate_confidence(),
-                            "fps": self.fps,
-                            "frame_count": self.frame_count,
+                    "confidence": self._calculate_confidence(),
+                    "fps": self.fps,
+                    "frame_count": self.frame_count,
                             "timestamp": current_time,
                             "ear": float(ear) if isinstance(ear, (int, float)) else 1.0,
                             "tracking": True,
@@ -246,7 +246,7 @@ class GazeProcessor:
                     exitX = 0.05; exitY = 0.05
                     cur_dir = "CENTER"
                     # Prefer vertical when eyes move up/down (common for eyelid occlusion causing x jitter)
-                    scaleY = 1.8
+                    scaleY = 2.0
                     wx = abs(ndx)
                     wy = abs(ndy) * scaleY
                     if abs(ndx) <= exitX and abs(ndy) <= exitY:
@@ -263,7 +263,8 @@ class GazeProcessor:
                     else:
                         self.dir_stable_ms = 0
                     self.dir_prev = cur_dir
-                    if self.dir_stable_ms >= 120:
+                    # Require 150ms stable before direction change to reduce flicker
+                    if self.dir_stable_ms >= 150:
                         self.dir_stable = cur_dir
                     # Slow drift correction when stably centered
                     if self.dir_stable == "CENTER" and self.dir_stable_ms >= 800:
@@ -402,10 +403,10 @@ class GazeProcessor:
         # Use feature-gated checks and a sane fallback baseline.
         try:
             if hasattr(self.gaze, 'pupil_left_coords') and hasattr(self.gaze, 'pupil_right_coords'):
-                left_pupil = self.gaze.pupil_left_coords()
-                right_pupil = self.gaze.pupil_right_coords()
-                if left_pupil and right_pupil:
-                    confidence += 0.5
+        left_pupil = self.gaze.pupil_left_coords()
+        right_pupil = self.gaze.pupil_right_coords()
+        if left_pupil and right_pupil:
+            confidence += 0.5
         except Exception:
             pass
 
@@ -414,15 +415,15 @@ class GazeProcessor:
             has_is_right = hasattr(self.gaze, 'is_right') and callable(getattr(self.gaze, 'is_right'))
             has_is_center = hasattr(self.gaze, 'is_center') and callable(getattr(self.gaze, 'is_center'))
             if has_is_left and has_is_right and has_is_center:
-                if self.gaze.is_left() or self.gaze.is_right() or self.gaze.is_center():
-                    confidence += 0.3
+        if self.gaze.is_left() or self.gaze.is_right() or self.gaze.is_center():
+            confidence += 0.3
         except Exception:
             pass
         
         try:
             has_is_blinking = hasattr(self.gaze, 'is_blinking') and callable(getattr(self.gaze, 'is_blinking'))
             if has_is_blinking and not self.gaze.is_blinking():
-                confidence += 0.2
+            confidence += 0.2
         except Exception:
             pass
 

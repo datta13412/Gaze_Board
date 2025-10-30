@@ -233,6 +233,7 @@ async def list_calibrations():
 @app.websocket("/ws/gaze")
 async def websocket_gaze_endpoint(websocket: WebSocket):
     """WebSocket endpoint for real-time gaze processing."""
+    global last_debug_state, last_frame_bytes, last_frame_meta
     await manager.connect(websocket)
     
     try:
@@ -241,7 +242,8 @@ async def websocket_gaze_endpoint(websocket: WebSocket):
             msg = await websocket.receive()
             
             try:
-                if msg.get("type") == "bytes" and msg.get("bytes"):
+                # Starlette provides {'type': 'websocket.receive', 'bytes': b'...'} for binary frames
+                if isinstance(msg, dict) and msg.get("bytes") is not None:
                     # Raw JPEG frame bytes via binary WS
                     frame_bytes = msg["bytes"]
                     # Optional downscale
@@ -263,6 +265,28 @@ async def websocket_gaze_endpoint(websocket: WebSocket):
                                 buf = io.BytesIO()
                                 im.save(buf, format='JPEG', quality=35)
                                 frame_bytes = buf.getvalue()
+                                # Save debug frame and meta for GazeTest annotated preview (when PIL path used)
+                                try:
+                                    last_frame_bytes = frame_bytes
+                                    last_frame_meta = {"width": im.width, "height": im.height, "timestamp": time.time()}
+                                except Exception:
+                                    pass
+                    except Exception:
+                        pass
+
+                    # Always save a debug frame, even if we skipped PIL path (small frames)
+                    try:
+                        if not last_frame_bytes:
+                            last_frame_bytes = frame_bytes
+                        # If meta missing or came from non-PIL path, try to parse dimensions lazily
+                        if not last_frame_meta or not last_frame_meta.get("width"):
+                            try:
+                                from PIL import Image
+                                import io
+                                with Image.open(io.BytesIO(frame_bytes)) as im2:
+                                    last_frame_meta = {"width": im2.width, "height": im2.height, "timestamp": time.time()}
+                            except Exception:
+                                last_frame_meta = {"timestamp": time.time()}
                     except Exception:
                         pass
 
@@ -297,7 +321,6 @@ async def websocket_gaze_endpoint(websocket: WebSocket):
                             "timestamp": time.time()
                         }))
                         try:
-                            global last_debug_state
                             ndx0 = gaze_result.get("ndx0"); ndy0 = gaze_result.get("ndy0")
                             last_debug_state = {
                                 "dir": gaze_result.get("dir"),
@@ -352,7 +375,6 @@ async def websocket_gaze_endpoint(websocket: WebSocket):
                                 frame_bytes = buf.getvalue()
                                 # Save debug frame and meta
                                 try:
-                                    global last_frame_bytes, last_frame_meta
                                     last_frame_bytes = frame_bytes
                                     last_frame_meta = {
                                         "width": im.width,
@@ -407,7 +429,6 @@ async def websocket_gaze_endpoint(websocket: WebSocket):
                             }))
                             try:
                                 # Update last debug state for inspection endpoints
-                                global last_debug_state
                                 ndx0 = gaze_result.get("ndx0")
                                 ndy0 = gaze_result.get("ndy0")
                                 last_debug_state = {

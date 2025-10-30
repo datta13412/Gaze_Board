@@ -33,17 +33,18 @@ type GazeContextValue = {
   wsUrl: string;
   calibration: CalibrationConfig | null;
   setCalibration: (c: CalibrationConfig | null) => void;
+  navigateToKeyboard: () => void;
 };
 
 const GazeContext = createContext<GazeContextValue | null>(null);
 
-export const GazeProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
+export const GazeProvider: React.FC<React.PropsWithChildren<{ navigateToKeyboard?: () => void }>> = ({ children, navigateToKeyboard }) => {
   const [gaze, setGaze] = useState<GazeData | null>(null);
   const [calibration, setCalibration] = useState<CalibrationConfig | null>(null);
   const calibPath = FileSystem.documentDirectory + 'gazetrack-calibration.json';
 
   // TODO: replace with your LAN IP
-  const backendHost = 'https://economics-drug-components-hanging.trycloudflare.com';
+  const backendHost = 'https://believe-integer-smilies-utc.trycloudflare.com';
   const base = backendHost.replace(/\/+$/, '');
   const wsHost = base.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:') + '/ws/gaze';
 
@@ -79,7 +80,8 @@ export const GazeProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
     wsUrl: wsHost,
     calibration,
     setCalibration,
-  }), [gaze, calibration]);
+    navigateToKeyboard: navigateToKeyboard || (() => {}),
+  }), [gaze, calibration, navigateToKeyboard]);
 
   return (
     <GazeContext.Provider value={value}>

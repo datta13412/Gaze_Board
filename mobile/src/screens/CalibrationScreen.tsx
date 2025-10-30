@@ -65,7 +65,8 @@ export default function CalibrationScreen() {
     return () => { active = false; clearInterval(id); };
   }, [step]);
 
-  // When finished, compute thresholds and store calibration
+  // When finished, compute thresholds, store calibration, and auto-navigate to keyboard
+  const { navigateToKeyboard } = useGazeContext();
   useEffect(() => {
     if (step >= DIR_POINTS.length && collectedRef.current.length === DIR_POINTS.length) {
       const center = collectedRef.current.find(p => p.label === 'Center')!;
@@ -87,8 +88,14 @@ export default function CalibrationScreen() {
       // Keep user informed
       // eslint-disable-next-line no-console
       console.log('[CALIB] complete', { center: { x: center.avgX, y: center.avgY }, thX, thY });
+      
+      // Auto-navigate to keyboard after 1 second
+      setTimeout(() => {
+        console.log('[CALIB] Auto-navigating to Keyboard screen');
+        navigateToKeyboard();
+      }, 1000);
     }
-  }, [step]);
+  }, [step, navigateToKeyboard]);
 
   // Stream frames at ~10-12 fps during calibration
   useEffect(() => {
@@ -142,7 +149,7 @@ export default function CalibrationScreen() {
         {step < DIR_POINTS.length ? (
           <TouchableOpacity style={styles.btn} onPress={() => setStep((s) => Math.min(DIR_POINTS.length, s + 1))}><Text style={styles.btnTxt}>Skip</Text></TouchableOpacity>
         ) : (
-          <Text style={styles.doneTxt}>Calibration complete. Switch to Keyboard.</Text>
+          <Text style={styles.doneTxt}>✓ Complete! Redirecting...</Text>
         )}
       </View>
     </View>

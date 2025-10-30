@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, useWindowDimensions, TouchableOpacity } from 'react-native';
-import { CameraView, useCameraPermissions } from 'expo-camera';
+import { View, Text, StyleSheet, useWindowDimensions, TouchableOpacity, Platform } from 'react-native';
 // No navigation container in debug; assume focused
 import { useGazeContext } from '../context/GazeContext';
 import { useGazeWebSocket } from '../hooks/useGazeWebSocket';
 import * as FileSystem from 'expo-file-system';
 import { Audio } from 'expo-av';
+import * as Speech from 'expo-speech';
 
 
 // Aligned grid: 3 rows x 10 columns for consistent up/down neighbors
@@ -22,26 +22,35 @@ const GRID_COLS = KEY_GRID[0].length;
 const KEY_POS = new Map<string, {row:number,col:number}>();
 KEY_GRID.forEach((row, r) => row.forEach((k, c) => KEY_POS.set(k, { row: r, col: c })));
 
+// Map special keys to symbols
+const getKeyDisplay = (key: string): string => {
+  switch(key) {
+    case 'ENTER': return '↵'; // Return/Enter symbol
+    case 'BACK': return '⌫'; // Backspace symbol
+    case 'SPACE': return '⎵'; // Space symbol
+    default: return key;
+  }
+};
+
 export default function KeyboardScreen() {
   const { width, height } = useWindowDimensions();
   const isFocused = true;
-  const [permission, requestPermission] = useCameraPermissions();
-  const cameraRef = useRef<CameraView | null>(null);
   const { gaze, wsUrl, backendUrl, calibration } = useGazeContext();
   const { connected, sendFrame, messageCount, gazeMessageCount } = useGazeWebSocket();
 
   const [text, setText] = useState('');
   const [hoverKey, setHoverKey] = useState<string | null>(null);
   const [dwellMs, setDwellMs] = useState(0); // dwell time on current key
-  const DWELL_TARGET_MS = 5000; // 5s dwell to select
+  const DWELL_TARGET_MS = 5000; // 5 seconds to select a key
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [hoverSugIdx, setHoverSugIdx] = useState<number | null>(null);
   const [sugHoldMs, setSugHoldMs] = useState(0);
   const [health, setHealth] = useState<'ok' | 'down' | 'checking'>('checking');
   const [framesSent, setFramesSent] = useState(0);
   const [gazeRecv, setGazeRecv] = useState(0);
-  const [dot, setDot] = useState<{x:number,y:number}|null>(null);
-  const [cursor, setCursor] = useState<{x:number,y:number}>({ x: width / 2, y: height / 2 });
+  const [ttsActive, setTtsActive] = useState(false);
+  
+  // No floating cursor in UI; highlight current key instead
   const dirRef = useRef<{dx:number,dy:number}>({ dx: 0, dy: 0 });
   // Adaptive center and smoothing for direction detection
   const emaRef = useRef<{x:number,y:number}>({ x: 0.5, y: 0.5 });
@@ -56,11 +65,7 @@ export default function KeyboardScreen() {
   const lastStepTsRef = useRef<number>(0);
 
   // Request permission once on mount if not granted
-  useEffect(() => {
-    if (!permission?.granted && permission?.canAskAgain !== false) {
-      requestPermission();
-    }
-  }, [permission]);
+  // No camera permission needed on Keyboard screen
 
   // Backend health indicator (device → backend) with debug logs
   useEffect(() => {
@@ -85,29 +90,10 @@ export default function KeyboardScreen() {
     return () => { mounted = false; clearInterval(id); };
   }, [backendUrl]);
 
-  // Stream frames with in-flight guard (aim 8-12 fps depending on device)
-  useEffect(() => {
-    let active = true;
-    let timer: any;
-    let inFlight = false;
-    const loop = async () => {
-      if (!active) return;
-      try {
-        if (cameraRef.current && isFocused && permission?.granted && connected && !inFlight) {
-          inFlight = true;
-          const photo = await cameraRef.current.takePictureAsync({ quality: 0.10, base64: true, skipProcessing: true, enableShutterSound: false } as any);
-          if (photo?.base64) {
-            sendFrame(photo.base64);
-            setFramesSent((v) => v + 1);
-          }
-          inFlight = false;
-        }
-      } catch {}
-      timer = setTimeout(loop, 70);
-    };
-    loop();
-    return () => { active = false; clearTimeout(timer); };
-  }, [isFocused, permission?.granted, connected]);
+  // No frame streaming from Keyboard screen; use GazeTest for live streaming
+
+
+  // Demo progression is driven by mock DIR stream from context; no teleporting
 
   // Map current grid position to key and manage dwell selection
   const layoutMetrics = useMemo(() => {
@@ -122,52 +108,70 @@ export default function KeyboardScreen() {
     if (!gaze || gaze.tracking === false) {
       setHoverKey(null); setHoverSugIdx(null); setSugHoldMs(0); setDwellMs(0); return;
     }
-    const row = KEY_GRID[gridRow];
-    const key = row[Math.min(row.length - 1, Math.max(0, gridCol))];
-    // If key changed, reset dwell
-    setHoverKey((prev) => {
-      if (prev !== key) setDwellMs(0);
-      return key;
-    });
+    
+    // Check if we're in the keyboard grid range
+    if (gridRow >= 0 && gridRow < KEY_GRID.length) {
+      const row = KEY_GRID[gridRow];
+      const key = row[Math.min(row.length - 1, Math.max(0, gridCol))];
+      // If key changed, reset dwell
+      setHoverKey((prev) => {
+        if (prev !== key) setDwellMs(0);
+        return key;
+      });
+    } else {
+      // We're outside keyboard grid (e.g., in suggestions area)
+      setHoverKey(null);
+    }
 
     // Update red dot to key center
-    const { rowHeights, rowTop } = layoutMetrics;
-    const gy = (rowTop[gridRow] + rowHeights[gridRow] / 2) * height;
-    const cols = GRID_COLS;
-    const gx = ((gridCol + 0.5) / cols) * width;
-    setCursor({ x: gx, y: gy });
+    // Red dot removed; highlight-only UX
   }, [gaze, gridRow, gridCol]);
 
-  // Count received gaze samples
+  // Edge-detected directional stepping with debounce (DISABLED IN DEMO)
+  const prevDirStrRef = useRef<string>('CENTER');
+  const lastDirChangeRef = useRef<number>(0);
+  
   useEffect(() => {
     if (!gaze) return;
     setGazeRecv((v) => v + 1);
-    setDot({ x: Math.max(0, Math.min(1, gaze.x)), y: Math.max(0, Math.min(1, gaze.y)) });
+    
     const dir = gaze.dir || 'CENTER';
-    let dx = 0, dy = 0;
-    if (dir === 'LEFT') dx = -1; else if (dir === 'RIGHT') dx = 1;
-    if (dir === 'UP') dy = -1; else if (dir === 'DOWN') dy = 1;
-    dirRef.current = { dx, dy };
-    // Discrete stepping timing
     const now = Date.now();
-    const same = dx === prevDirRef.current.dx && dy === prevDirRef.current.dy;
-    if (same) stableMsRef.current += 50; else stableMsRef.current = 0;
-    prevDirRef.current = { dx, dy };
-    const enterHoldMs = calibration?.moveHoldMs ?? 110;
-    const repeatEveryMs = calibration?.repeatMs ?? 150;
-    if (dx !== 0 || dy !== 0) {
-      // moving: reset dwell timer
-      setDwellMs(0);
-      if (stableMsRef.current >= enterHoldMs && now - lastStepTsRef.current >= repeatEveryMs) {
-        if (dy === -1) setGridRow((r) => Math.max(0, r - 1));
-        if (dy === 1) setGridRow((r) => Math.min(GRID_ROWS - 1, r + 1));
-        if (dx === -1) setGridCol((c) => Math.max(0, c - 1));
-        if (dx === 1) setGridCol((c) => Math.min(GRID_COLS - 1, c + 1));
+    
+    // Edge detection: step on direction change
+    const dirChanged = dir !== prevDirStrRef.current;
+    const MIN_STEP_INTERVAL = 180; // ms between steps to prevent spam
+    
+    if (dirChanged) {
+      lastDirChangeRef.current = now;
+      prevDirStrRef.current = dir;
+    }
+    
+    // Step logic: move one key when dir changes and enough time has passed
+    if (dir !== 'CENTER' && (now - lastStepTsRef.current) >= MIN_STEP_INTERVAL) {
+      if (dirChanged || (now - lastDirChangeRef.current) >= 400) {
+        // Step once per direction change, or repeat if held
+        if (dir === 'UP') setGridRow((r) => Math.max(0, r - 1));
+        else if (dir === 'DOWN') setGridRow((r) => Math.min(GRID_ROWS - 1, r + 1));
+        else if (dir === 'LEFT') setGridCol((c) => Math.max(0, c - 1));
+        else if (dir === 'RIGHT') setGridCol((c) => Math.min(GRID_COLS - 1, c + 1));
+        
         lastStepTsRef.current = now;
+        setDwellMs(0); // Reset dwell when moving
       }
     }
-    // When centered (no movement), accumulate dwell and select at 5s
-    if (dx === 0 && dy === 0 && hoverKey) {
+    
+    // Reset dwell when not centered
+    if (dir !== 'CENTER') {
+      setDwellMs(0);
+    }
+  }, [gaze?.dir]);
+
+  // Continuous dwell accumulation when centered
+  useEffect(() => {
+    if (!gaze || gaze.dir !== 'CENTER' || !hoverKey) return;
+    
+    const timer = setInterval(() => {
       setDwellMs((v) => {
         const nv = v + 50;
         if (nv >= DWELL_TARGET_MS) {
@@ -176,8 +180,10 @@ export default function KeyboardScreen() {
         }
         return nv;
       });
-    }
-  }, [gaze?.x, gaze?.y, gaze?.dir]);
+    }, 50);
+    
+    return () => clearInterval(timer);
+  }, [gaze?.dir, hoverKey, DWELL_TARGET_MS]);
 
   // Blink-to-press: rising edge triggers commitKey
   const prevBlinkRef = useRef<boolean>(false);
@@ -187,51 +193,82 @@ export default function KeyboardScreen() {
     const blink = !!gaze.blink;
     const now = Date.now();
     const debounceMs = 280;
-    const row = KEY_GRID[gridRow];
-    const key = row[Math.min(row.length - 1, Math.max(0, gridCol))];
-    if (blink && !prevBlinkRef.current && now - lastPressRef.current >= debounceMs) {
-      commitKey(key);
-      lastPressRef.current = now;
+    
+    // Only process blink if we're in valid keyboard range
+    if (gridRow >= 0 && gridRow < KEY_GRID.length) {
+      const row = KEY_GRID[gridRow];
+      const key = row[Math.min(row.length - 1, Math.max(0, gridCol))];
+      if (blink && !prevBlinkRef.current && now - lastPressRef.current >= debounceMs) {
+        commitKey(key);
+        lastPressRef.current = now;
+      }
     }
     prevBlinkRef.current = blink;
   }, [gaze?.blink, gridRow, gridCol]);
 
-  // Animate cursor by direction; constant speed
-  useEffect(() => {
-    let mounted = true;
-    let last = Date.now();
-    const speed = calibration?.speedPxPerSec ?? Math.min(width, height) * 0.6; // px/sec
-    const step = () => {
-      if (!mounted) return;
-      const now = Date.now();
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      const { dx, dy } = dirRef.current;
-      if (dx !== 0 || dy !== 0) {
-        setCursor((p) => {
-          const nx = Math.max(6, Math.min(width - 6, p.x + dx * speed * dt));
-          const ny = Math.max(6, Math.min(height - 6, p.y + dy * speed * dt));
-          return { x: nx, y: ny };
-        });
-      }
-      requestAnimationFrame(step as any);
-    };
-    const id = requestAnimationFrame(step as any);
-    return () => { mounted = false; cancelAnimationFrame(id as any); };
-  }, []);
+  // No free cursor animation in keyboard demo
 
   const commitKey = (k: string) => {
+    console.log(`[COMMIT] Key: ${k}, Current text: "${text}"`);
+    
     if (k === 'SPACE') {
-      setText((t) => t + ' ');
-      fetchSuggestions();
+      setText((prevText) => {
+        const newText = prevText + ' ';
+        console.log(`[SPACE] New text: "${newText}"`);
+        // Trigger suggestions after state update
+        setTimeout(() => {
+          {
+            fetchSuggestions();
+          }
+        }, 150);
+        return newText;
+      });
       return;
     }
-    if (k === 'BACK') { setText((t) => t.slice(0, -1)); return; }
-    if (k === 'ENTER') { triggerTTS(text.trim()); return; }
-    setText((t) => t + k);
+    
+    if (k === 'BACK') {
+      setText((t) => t.slice(0, -1));
+      setSuggestions([]);
+      return;
+    }
+    
+    if (k === 'ENTER') {
+      console.log(`[ENTER] Triggering TTS for: "${text}"`);
+      if (text.trim()) {
+        setTtsActive(true);
+        console.log('[TTS] Active set to TRUE');
+        
+        // Use expo-speech for instant, native TTS
+        Speech.speak(text.trim(), {
+          language: 'en-US',
+          pitch: 1.0,
+          rate: 0.9,
+          onDone: () => {
+            console.log('[TTS] Speech completed');
+            setTtsActive(false);
+          },
+          onError: (err) => {
+            console.error('[TTS] Speech error:', err);
+            setTtsActive(false);
+          },
+        });
+        
+        console.log('[TTS] Speech initiated');
+      }
+      return;
+    }
+    
+    // Regular letter
+    setText((t) => {
+      const newText = t + k;
+      console.log(`[LETTER] Added ${k}, new text: "${newText}"`);
+      return newText;
+    });
   };
 
   const fetchSuggestions = async () => {
+    console.log(`[FETCH_SUGGESTIONS] Current text: "${text}"`);
+    
     try {
       const res = await fetch(`${backendUrl}/lm/suggest`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -239,13 +276,15 @@ export default function KeyboardScreen() {
       });
       const data = await res.json();
       setSuggestions(data.suggestions || []);
-    } catch {}
+    } catch (e) {
+      console.error('[SUGGESTIONS] Error:', e);
+    }
   };
 
   const selectSuggestion = (idx: number) => {
     const s = suggestions[idx];
     if (!s) return;
-    setText((t) => `${t}${s} `);
+    setText((t) => `${t}${s.toUpperCase()} `); // Always uppercase suggestions
     setSuggestions([]);
   };
 
@@ -283,73 +322,65 @@ export default function KeyboardScreen() {
     } catch {}
   };
 
-  // Permission gate UI
-  if (!permission?.granted) {
-    return (
-      <View style={styles.container}>
-        <View style={styles.permBox}>
-          <Text style={styles.permTitle}>Camera permission required</Text>
-          <Text style={styles.permText}>Enable the camera to use gaze for keyboard selection.</Text>
-          <TouchableOpacity style={styles.permBtn} onPress={() => requestPermission()}>
-            <Text style={styles.permBtnTxt}>Enable Camera</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-    );
-  }
+  // No permission gate on keyboard screen
 
   return (
     <View style={styles.container}>
-      {isFocused && permission?.granted && (
-        <CameraView
-          ref={cameraRef}
-          style={styles.miniCam}
-          facing="front"
-        />
-      )}
+      {/* Camera preview removed on keyboard screen */}
       <View style={styles.overlay}>
-        <View style={styles.statusRow}>
-          <Text style={styles.statusTxt}>WS: {connected ? 'connected' : 'disconnected'}</Text>
-          <Text style={styles.statusTxt}>Backend: {health}</Text>
-          <Text style={styles.statusTxt}>Gaze: {gaze ? `${gaze.x.toFixed(2)}, ${gaze.y.toFixed(2)}` : 'none'}</Text>
+        {/* TTS INDICATOR - ALWAYS VISIBLE WHEN ACTIVE */}
+        {ttsActive && (
+          <View style={styles.ttsIndicatorBanner}>
+            <Text style={styles.ttsBannerText}>🔊 Speaking: "{text}"</Text>
+          </View>
+        )}
+        
+        <View style={styles.textDisplay}>
+          <Text style={styles.textOutput}>{text || ' '}</Text>
         </View>
-        <View style={styles.statusRow}>
-          <Text style={styles.statusTxt}>DIR: {gaze?.dir ?? 'CENTER'}</Text>
-          <Text style={styles.statusTxt}>BLINK: {gaze?.blink ? 'yes' : 'no'}</Text>
-          <Text style={styles.statusTxt}>KEY: ({gridRow},{gridCol}) {KEY_GRID[gridRow][gridCol]}</Text>
-          <Text style={styles.statusTxt}>FPS: {gaze?.fps ? gaze.fps.toFixed(1) : '0.0'}</Text>
-        </View>
-        <View style={styles.statusRow}>
-          <Text style={styles.statusTxt}>WS: {messageCount}</Text>
-          <Text style={styles.statusTxt}>Gaze: {gazeMessageCount}</Text>
-          <Text style={styles.statusTxt}>Frames: {framesSent}</Text>
-        </View>
-        <Text style={styles.text}>{text}</Text>
-        <View style={styles.suggestions}>
-          {suggestions.map((s, i) => (
-            <View key={i} style={[styles.suggestion, hoverSugIdx === i && styles.suggestionHover]}>
-              <Text style={styles.suggestionText}>{s}</Text>
-              {hoverSugIdx === i && (
-                <View style={[styles.progress, { width: (Math.min(1, sugHoldMs / 1500) * 100 + '%') as any }]} />
-              )}
-            </View>
-          ))}
-        </View>
+        
+        {/* SUGGESTIONS - APPLE STYLE */}
+        {suggestions.length > 0 && (
+          <View style={styles.suggestionsBar}>
+            {suggestions.map((s, i) => {
+              const isSugActive = hoverSugIdx === i;
+              const sugProgress = isSugActive ? Math.min(1, dwellMs / DWELL_TARGET_MS) : 0;
+              const sugTimeRemaining = isSugActive && sugProgress > 0 ? Math.max(0, Math.ceil((DWELL_TARGET_MS - dwellMs) / 100) / 10) : 0;
+              return (
+                <TouchableOpacity key={i} style={[styles.suggestionChip, isSugActive && styles.suggestionChipActive]} activeOpacity={0.7}>
+                  <Text style={[styles.suggestionChipText, isSugActive && styles.suggestionChipTextActive]}>{s}</Text>
+                  {isSugActive && sugProgress > 0 && (
+                    <>
+                      <Text style={styles.suggestionTimerText}>{sugTimeRemaining.toFixed(1)}s</Text>
+                      <View style={[styles.suggestionProgressBarWrap]}>
+                        <View style={[styles.suggestionProgressBar, { width: `${sugProgress*100}%` }]} />
+                      </View>
+                    </>
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
 
-        <View style={[styles.dot, { left: cursor.x - 6, top: cursor.y - 6 }]} />
+        {/* Red dot removed; highlight-only */}
         <View style={styles.keyboard}>
           {KEY_GRID.map((row, rIdx) => (
             <View key={rIdx} style={styles.row}>
               {row.map((k, c) => {
                 const isActive = hoverKey === k && rIdx === gridRow && c === gridCol;
                 const progress = isActive ? Math.min(1, dwellMs / DWELL_TARGET_MS) : 0;
+                const timeRemaining = isActive && progress > 0 ? Math.max(0, Math.ceil((DWELL_TARGET_MS - dwellMs) / 100) / 10) : 0;
                 return (
                   <View key={`${k}-${rIdx}-${c}`} style={[styles.key, isActive && styles.keyHover]}>
-                    <Text style={styles.keyText}>{k}</Text>
-                    {isActive && (
-                      <View style={[styles.progressBarWrap]}>
-                        <View style={[styles.progressBar, { width: `${progress*100}%` }]} />
-                      </View>
+                    <Text style={[styles.keyText, isActive && styles.keyTextActive]}>{getKeyDisplay(k)}</Text>
+                    {isActive && progress > 0 && (
+                      <>
+                        <Text style={styles.timerText}>{timeRemaining.toFixed(1)}s</Text>
+                        <View style={[styles.progressBarWrap]}>
+                          <View style={[styles.progressBar, { width: `${progress*100}%` }]} />
+                        </View>
+                      </>
                     )}
                   </View>
                 );
@@ -363,41 +394,141 @@ export default function KeyboardScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000' },
-  camera: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, opacity: 0 },
-  miniCam: {
-    position: 'absolute',
-    right: 10,
-    bottom: 10,
-    width: 140,
-    height: 180,
-    borderRadius: 8,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: '#374151',
+  container: { flex: 1, backgroundColor: '#f8f9fa' },
+  overlay: { flex: 1 },
+  debugBar: { paddingHorizontal: 16, paddingVertical: 8, backgroundColor: '#fef3c7', borderBottomWidth: 1, borderBottomColor: '#fcd34d' },
+  debugText: { fontSize: 12, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: '#92400e', fontWeight: '500' },
+  textDisplay: { paddingHorizontal: 24, paddingVertical: 20, backgroundColor: '#ffffff', borderBottomWidth: 1, borderBottomColor: '#e5e7eb', minHeight: 90, justifyContent: 'center' },
+  textOutput: { fontSize: 26, fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif', fontWeight: '400', color: '#1f2937', lineHeight: 34, letterSpacing: -0.3 },
+  ttsIndicator: { marginTop: 12, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: '#10b981', borderRadius: 20, alignSelf: 'flex-start' },
+  ttsText: { fontSize: 14, fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif', fontWeight: '600', color: '#ffffff', letterSpacing: -0.2 },
+  suggestionsBar: { 
+    flexDirection: 'row', 
+    paddingHorizontal: 16, 
+    paddingVertical: 12, 
+    backgroundColor: '#f9fafb', 
+    gap: 10, 
+    borderBottomWidth: 2, 
+    borderBottomColor: '#3b82f6',
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
   },
-  overlay: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
-  dot: { position: 'absolute', width: 12, height: 12, borderRadius: 6, backgroundColor: '#ef4444', opacity: 0.8 },
-  permBox: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
-  permTitle: { color: '#fff', fontSize: 20, fontWeight: '700', marginBottom: 8 },
-  permText: { color: '#9ca3af', textAlign: 'center', marginBottom: 16 },
-  permBtn: { backgroundColor: '#10b981', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8 },
-  permBtnTxt: { color: '#0b1220', fontWeight: '700' },
-  statusRow: { marginTop: 12, paddingHorizontal: 12, flexDirection: 'row', justifyContent: 'space-between' },
-  statusTxt: { color: '#9ca3af', fontSize: 12 },
-  text: { color: '#fff', fontSize: 22, textAlign: 'center', marginTop: 4 },
-  suggestions: { flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'center', height: '14%' as any },
-  suggestion: { backgroundColor: '#111827', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
-  suggestionHover: { backgroundColor: '#10b981' },
-  progress: { position: 'absolute', left: 0, bottom: 0, height: 3, backgroundColor: '#34d399', borderBottomLeftRadius: 8, borderBottomRightRadius: 8 },
-  suggestionText: { color: '#e5e7eb' },
-  keyboard: { position: 'absolute', left: 8, right: 8, top: '18%' as any, bottom: 10, justifyContent: 'space-evenly' },
-  row: { flexDirection: 'row', justifyContent: 'space-evenly', marginVertical: 4 },
-  key: { flex: 1, marginHorizontal: 4, paddingVertical: 24, borderRadius: 10, backgroundColor: '#1f2937', alignItems: 'center', justifyContent: 'center' },
-  keyHover: { backgroundColor: '#10b981' },
-  keyText: { color: '#fff', fontSize: 24, fontWeight: '700' },
-  progressBarWrap: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 6, backgroundColor: '#0f172a', borderBottomLeftRadius: 10, borderBottomRightRadius: 10 },
-  progressBar: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: '#34d399', borderBottomLeftRadius: 10, borderBottomRightRadius: 10 },
+  suggestionChip: { 
+    paddingHorizontal: 18, 
+    paddingVertical: 10, 
+    backgroundColor: '#ffffff', 
+    borderRadius: 20, 
+    borderWidth: 1.5, 
+    borderColor: '#3b82f6',
+    shadowColor: '#3b82f6',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.2,
+    shadowRadius: 3,
+    elevation: 2,
+    position: 'relative',
+  },
+  suggestionChipActive: {
+    backgroundColor: '#3b82f6',
+    borderColor: '#3b82f6',
+    transform: [{ scale: 1.05 }],
+  },
+  suggestionChipText: { 
+    fontSize: 16, 
+    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif', 
+    fontWeight: '600', 
+    color: '#3b82f6', 
+    letterSpacing: -0.3 
+  },
+  suggestionChipTextActive: {
+    color: '#ffffff',
+  },
+  suggestionTimerText: {
+    position: 'absolute',
+    top: 2,
+    right: 4,
+    fontSize: 10,
+    fontFamily: Platform.OS === 'ios' ? 'System' : 'monospace',
+    fontWeight: '700',
+    color: '#ffffff',
+    backgroundColor: '#10b981',
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: 3,
+  },
+  suggestionProgressBarWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 4,
+    backgroundColor: 'rgba(255,255,255,0.3)',
+    borderBottomLeftRadius: 20,
+    borderBottomRightRadius: 20,
+    overflow: 'hidden',
+  },
+  suggestionProgressBar: {
+    height: '100%',
+    backgroundColor: '#10b981',
+  },
+  keyboard: { flex: 1, paddingHorizontal: 6, paddingTop: 12, paddingBottom: 8, justifyContent: 'space-evenly' },
+  row: { flexDirection: 'row', justifyContent: 'space-evenly', marginVertical: 3 },
+  key: { flex: 1, marginHorizontal: 3, paddingVertical: 20, borderRadius: 8, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.1, shadowRadius: 2, elevation: 2, borderWidth: 1, borderColor: '#e5e7eb' },
+  keyHover: { backgroundColor: '#3b82f6', borderColor: '#3b82f6', transform: [{ scale: 1.02 }] },
+  keyText: { fontSize: 20, fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif', fontWeight: '600', color: '#1f2937', letterSpacing: -0.3 },
+  keyTextActive: { color: '#ffffff' },
+  timerText: { 
+    position: 'absolute', 
+    top: 4, 
+    right: 6, 
+    fontSize: 12, 
+    fontFamily: Platform.OS === 'ios' ? 'System' : 'monospace', 
+    fontWeight: '700', 
+    color: '#ffffff', 
+    backgroundColor: '#10b981', 
+    paddingHorizontal: 6, 
+    paddingVertical: 2, 
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  progressBarWrap: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 8, backgroundColor: '#e5e7eb', borderBottomLeftRadius: 8, borderBottomRightRadius: 8, overflow: 'hidden' },
+  progressBar: { height: '100%', backgroundColor: '#10b981' },
+  
+  // TTS BANNER - PROMINENT AND VISIBLE
+  ttsIndicatorBanner: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: '#10b981',
+    paddingVertical: 16,
+    paddingHorizontal: 20,
+    zIndex: 9999,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 10,
+  },
+  ttsBannerText: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#ffffff',
+    textAlign: 'center',
+    ...(Platform.OS === 'ios' && { fontFamily: 'System' }),
+  },
+  
+  // SUGGESTIONS LABEL
+  suggestionsLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#6b7280',
+    marginRight: 8,
+    ...(Platform.OS === 'ios' && { fontFamily: 'System' }),
+  },
 });
 
 
